@@ -213,6 +213,33 @@ local function rect(o, x, y, w, h, c, z, tr)
     P(o, "BackgroundTransparency", 1 - (tr or 1) * FadeMul)
 end
 
+local shadowSpreads = { 18, 12, 7, 3 }
+local shadowAlphas = { 0.07, 0.1, 0.14, 0.2 }
+local shadowLayerCount = 4
+
+local function Shadow(cornerRadius, scale)
+    return { CornerRadius = cornerRadius or 0, Scale = scale or 1, Layers = {} }
+end
+
+local function drawShadow(shadow, x, y, w, h, z, strength)
+    local layers = shadow.Layers
+    local scale = shadow.Scale
+    local cornerRadius = shadow.CornerRadius
+    local offsetY = floor(4 * scale + 0.5)
+    local alphaMultiplier = strength or 1
+    for index = 1, shadowLayerCount do
+        local spread = max(floor(shadowSpreads[index] * scale + 0.5), 1)
+        local layer = layers[index]
+        if not layer then
+            layer = RRect(cornerRadius + spread)
+            layers[index] = layer
+        end
+        local layerZ = max(z - (shadowLayerCount - index + 1), 1)
+        rect(layer, x - spread, y - spread + offsetY, w + spread * 2, h + spread * 2,
+            Theme.Black, layerZ, shadowAlphas[index] * alphaMultiplier)
+    end
+end
+
 local function outline(o, x, y, w, h, c, z, tr)
     place(o, x + 1, y + 1, w - 2, h - 2, z)
     local stroke = cache[o].Stroke
@@ -339,8 +366,9 @@ local function drawGlow(G, x, y, w, h, z)
     end
 end
 
-local function Strip() return { Box = PanelBox(), Glow = Glow() } end
+local function Strip() return { Box = PanelBox(), Glow = Glow(), Shadow = Shadow(0, 0.55) } end
 local function drawStrip(S, x, y, w, h, z, barW)
+    drawShadow(S.Shadow, x, y, w, h, z + 1, 0.85)
     drawPanelBox(S.Box, x, y, w, h, Theme.Header, z)
     drawGlow(S.Glow, x, y, barW or w, STRIP_BAR, z + 3)
 end
@@ -417,13 +445,14 @@ local function activateMenuItem(item)
     Library.Popup = nil
 end
 local function drawMenuList(items, x, y, w, z, current, colors)
-    if not MenuVis then MenuVis = { Box = Field(), Hl = Sq(), Texts = {} } end
+    if not MenuVis then MenuVis = { Box = Field(), Hl = Sq(), Texts = {}, Shadow = Shadow(3, 0.55) } end
     local menu = MenuVis
     local rh = 18
     local h = #items * rh + 6
     local vp = viewport()
     x = clamp(x, 0, max(vp.X - w, 0))
     y = clamp(y, 0, max(vp.Y - h, 0))
+    drawShadow(menu.Shadow, x, y, w, h, z, 0.95)
     drawField(menu.Box, x, y, w, h, Theme.Popup, Theme.FieldBorder, z)
     hit(x, y, w, h, 2)
     for i, item in ipairs(items) do
@@ -466,7 +495,7 @@ local function newKeybind(o, parent)
         Library.Options[kb.Flag] = kb
         Library.Flags[kb.Flag] = parent and parent.Value or false
     end
-    if kb.Mode == "always" then kb:SetActive(true) end
+    if kb.Mode == "always" then kb:SetActive(true); kb.Pulse = nil end
     return kb
 end
 
@@ -481,17 +510,20 @@ function Keybind:SetActive(v)
         self.Parent:Set(v)
         if self.Parent.Value == previous then return end
         v = self.Parent.Value
+        self.Pulse = 1
         if self.Flag then Library.Flags[self.Flag] = v end
         safe(self.Callback, v)
         return
     end
     if self.Active == v then return end
     self.Active = v
+    self.Pulse = 1
     if self.Flag then Library.Flags[self.Flag] = v end
     safe(self.Callback, v)
 end
 
 function Keybind:SetKey(k)
+    if self.Key ~= k then self.Pulse = 1 end
     self.Key = k
 end
 
@@ -525,8 +557,33 @@ function Keybind:DrawInline(rx, y, z)
     local w = tw(s)
     local cy = y + floor(ROW_H / 2)
     local hov = inside(rx - w - 3, cy - 9, w + 6, 18)
-    local col = (Library.Listening == self) and Theme.AccentText or (hov and Theme.Text or Theme.TextDim)
+    local listening = Library.Listening == self
+    local active = self:IsActive()
+    self.HoverAmount = approach(self.HoverAmount or 0, hov and 1 or 0, 16)
+    self.ListeningAmount = approach(self.ListeningAmount or 0, listening and 1 or 0, 16)
+    self.ActiveAmount = approach(self.ActiveAmount or (active and 1 or 0), active and 1 or 0, 14)
+    self.Pulse = approach(self.Pulse or 0, 0, 7)
+    local hoverAmount, listeningAmount, activeAmount, pulseAmount = self.HoverAmount, self.ListeningAmount, self.ActiveAmount, self.Pulse
+    local pillAmount = max(hoverAmount * 0.55, activeAmount * 0.36, pulseAmount * 0.5)
+    if pillAmount > 0.01 then
+        self.Pill = self.Pill or RRect(3)
+        rect(self.Pill, rx - w - 4, cy - 10, w + 8, 20, Theme.TabActive, z, pillAmount)
+    end
+    if listeningAmount > 0.01 then
+        self.ListeningPill = self.ListeningPill or RRect(3)
+        local listeningPulse = 0.55 + 0.45 * math.sin(frameClock * 6)
+        rect(self.ListeningPill, rx - w - 4, cy - 10, w + 8, 20, Theme.AccentDark, z, listeningAmount * listeningPulse)
+    end
+    local col = Theme.TextDim:Lerp(Theme.Text, hoverAmount)
+    col = col:Lerp(Theme.AccentText, max(activeAmount * 0.65, listeningAmount))
+    col = col:Lerp(Theme.TextBright, pulseAmount * 0.7)
+    if listening then col = Theme.AccentText:Lerp(Theme.TextBright, 0.25 + 0.25 * math.sin(frameClock * 6)) end
     text(self.Label, s, rx - w, tY(cy), col, z + 1)
+    local lineAmount = max(activeAmount, pulseAmount, listeningAmount * (0.55 + 0.45 * math.sin(frameClock * 6)))
+    if lineAmount > 0.01 then
+        self.AccentLine = self.AccentLine or RRect(1)
+        rect(self.AccentLine, rx - w - 2, cy + 9, w + 4, 2, listening and Theme.AccentText or Theme.Accent, z + 2, lineAmount)
+    end
     self.AX, self.AY, self.AW = rx - w, cy - 9, w
     if not self.ListenHandler then
         local keybind = self
@@ -570,7 +627,7 @@ local function newColorpicker(o)
         Value = default,
         Flag = flagFor(o, "color"),
         Callback = o.Callback,
-        Sw = RRect(2), SwChecker = {}, Label = Tx(),
+        Sw = RRect(2), SwChecker = {}, Label = Tx(), Outline = SqLine(),
     }, Colorpicker)
     cp.Menu = {
         Owner = cp,
@@ -596,6 +653,8 @@ end
 function Colorpicker:DrawInline(rx, y, z)
     self.LastFrame = Library.Frame
     local x, sy = rx - SW_W, y + floor((ROW_H - SW_H) / 2)
+    local hovered = inside(x - 3, sy - 3, SW_W + 6, SW_H + 6)
+    self.HoverAmount = approach(self.HoverAmount or 0, hovered and 1 or 0, 16)
     if self.A < 0.995 then
         local cw, ch = (SW_W - 2) / 4, (SW_H - 2) / 2
         for i = 1, 8 do
@@ -608,6 +667,9 @@ function Colorpicker:DrawInline(rx, y, z)
         end
     end
     rect(self.Sw, x, sy, SW_W, SW_H, self.Value, z + 1, max(self.A, 0.08))
+    if self.HoverAmount > 0.01 then
+        outline(self.Outline, x - 1, sy - 1, SW_W + 2, SW_H + 2, Theme.AccentText, z + 2, self.HoverAmount)
+    end
     self.AX, self.AY = x, sy
     if not self.PrimaryHandler then
         local picker = self
@@ -654,7 +716,7 @@ local function getCPVis()
     local hues = {}
     for i = 0, 6 do hues[i + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1)) end
     CPVis = {
-        PBox = Field(), SVBase = Sq(), Checker = {},
+        PBox = Field(), Shadow = Shadow(3, 0.55), SVBase = Sq(), Checker = {},
         White = Grad(0, "Transparency", NumberSequence.new(0, 1)),
         Black = Grad(90, "Transparency", NumberSequence.new(1, 0)),
         Hue = Grad(90, "Color", ColorSequence.new(hues)),
@@ -674,6 +736,7 @@ function Colorpicker:DrawPopup(z)
     local ph = CP_PAD + SV_H + 6 + ALPHA_H + 6 + 15 + CP_PAD - 2
     local x = clamp(self.AX + SW_W - pw, 0, max(vp.X - pw, 0))
     local y = clamp(self.AY + SW_H + 4, 0, max(vp.Y - ph, 0))
+    drawShadow(vis.Shadow, x, y, pw, ph, z, 0.95)
     drawField(vis.PBox, x, y, pw, ph, Theme.Popup, Theme.FieldBorder, z)
     hit(x, y, pw, ph, 2)
 
@@ -797,9 +860,13 @@ function Toggle:Draw(x, y, w, z)
     end
     local hw = rx - x + 4
     local hov = inside(x - 2, y + 3, hw, ROW_H - 6)
-    self.HovA = approach(self.HovA or 0, hov and 1 or 0, 18)
-    self.OnA = approach(self.OnA or (self.Value and 1 or 0), self.Value and 1 or 0, 16)
-    local on, hv = self.OnA, self.HovA
+    self.HoverAmount = approach(self.HoverAmount or 0, hov and 1 or 0, 18)
+    self.OnAmount = approach(self.OnAmount or (self.Value and 1 or 0), self.Value and 1 or 0, 16)
+    local on, hv = self.OnAmount, self.HoverAmount
+    if hv > 0.01 then
+        self.Hover = self.Hover or RRect(3)
+        rect(self.Hover, x - 4, y + 3, hw + 2, ROW_H - 6, Theme.RowHover, z - 1, hv * 0.42)
+    end
     local bx, by = x, cy - floor(CHECK / 2)
     rect(self.BoxO, bx, by, CHECK, CHECK, Theme.CheckBorder:Lerp(Theme.CheckBorderHover, max(hv, on)), z)
     rect(self.BoxI, bx + 1, by + 1, CHECK - 2, CHECK - 2, CurBg, z + 1)
@@ -810,7 +877,7 @@ function Toggle:Draw(x, y, w, z)
     end
     if hov and self.Tooltip and not NoHits then Library.TooltipReq = self end
     text(self.Label, fit(self.Name, rx - x - CHECK - 12), x + CHECK + 6, tY(cy),
-        hov and Theme.TextBright or Theme.Text, z + 1)
+        Theme.Text:Lerp(Theme.TextBright, hv), z + 1)
     hit(x - 2, y + 3, hw, ROW_H - 6, 1, self.ClickHandler)
     return ROW_H
 end
@@ -820,7 +887,12 @@ function KeybindRow:Draw(x, y, w, z)
     local kw = kb:DrawInline(x + w, y, z)
     local cy = y + floor(ROW_H / 2)
     local hov = inside(x, y + 3, w - kw - 8, ROW_H - 6)
-    text(self.Label, fit(kb.Name, w - kw - 16), x, tY(cy), hov and Theme.TextBright or Theme.Text, z + 1)
+    self.HoverAmount = approach(self.HoverAmount or 0, hov and 1 or 0, 16)
+    if self.HoverAmount > 0.01 then
+        self.Hover = self.Hover or RRect(3)
+        rect(self.Hover, x - 4, y + 3, w - kw - 4, ROW_H - 6, Theme.RowHover, z - 1, self.HoverAmount * 0.45)
+    end
+    text(self.Label, fit(kb.Name, w - kw - 16), x, tY(cy), Theme.Text:Lerp(Theme.TextBright, self.HoverAmount), z + 1)
     if not self.ListenHandler then
         local row = self
         self.ListenHandler = function() Library.Listening = row.Bind end
@@ -835,7 +907,12 @@ function ColorRow:Draw(x, y, w, z)
     cp:DrawInline(x + w, y, z)
     local cy = y + floor(ROW_H / 2)
     local hov = inside(x, y + 3, w - SW_W - 8, ROW_H - 6)
-    text(self.Label, fit(cp.Name, w - SW_W - 16), x, tY(cy), hov and Theme.TextBright or Theme.Text, z + 1)
+    self.HoverAmount = approach(self.HoverAmount or 0, hov and 1 or 0, 16)
+    if self.HoverAmount > 0.01 then
+        self.Hover = self.Hover or RRect(3)
+        rect(self.Hover, x - 4, y + 3, w - SW_W - 4, ROW_H - 6, Theme.RowHover, z - 1, self.HoverAmount * 0.45)
+    end
+    text(self.Label, fit(cp.Name, w - SW_W - 16), x, tY(cy), Theme.Text:Lerp(Theme.TextBright, self.HoverAmount), z + 1)
     hit(x, y + 3, w - SW_W - 8, ROW_H - 6, 1, cp.PrimaryHandler, cp.MenuHandler)
     return ROW_H
 end
@@ -863,18 +940,27 @@ function Slider:Draw(x, y, w, z)
     local cy = y + floor(ROW_H / 2)
     local bx = ctrlX(x, w)
     local bw = x + w - bx
-    text(self.Label, fit(self.Name, bx - x - 8), x, tY(cy), Theme.Text, z + 1)
-
     local by, bh = cy - 4, 8
     self.BX, self.BY, self.BW = bx, by, bw
-    rect(self.TrackR, bx, by, bw, bh, Theme.Track, z)
-    local range = self.Max - self.Min
-    local t = range > 0 and (self.Value - self.Min) / range or 0
-    local fw = floor(bw * t + 0.5)
-    if fw > 0 then rect(self.FillR, bx, by, max(fw, 2), bh, Theme.SliderFill, z + 1) end
-
     local dragging = Library.DragOwner == self
     local hov = inside(bx - 2, cy - 8, bw + 4, 16)
+    self.HoverAmount = approach(self.HoverAmount or 0, (hov or dragging) and 1 or 0, 16)
+    if self.HoverAmount > 0.01 then
+        self.Hover = self.Hover or RRect(3)
+        rect(self.Hover, x - 4, y + 3, w + 8, ROW_H - 6, Theme.RowHover, z - 1, self.HoverAmount * 0.42)
+    end
+    text(self.Label, fit(self.Name, bx - x - 8), x, tY(cy), Theme.Text:Lerp(Theme.TextBright, self.HoverAmount), z + 1)
+
+    rect(self.TrackR, bx, by, bw, bh, Theme.Track:Lerp(Theme.FieldHover, self.HoverAmount * 0.8), z)
+    local range = self.Max - self.Min
+    local t = range > 0 and (self.Value - self.Min) / range or 0
+    if self.DisplayedRatio == nil then self.DisplayedRatio = t end
+    self.DisplayedRatio = approach(self.DisplayedRatio, t, 24)
+    local fw = floor(bw * self.DisplayedRatio + 0.5)
+    if fw > 0 then
+        rect(self.FillR, bx, by, max(fw, 2), bh, Theme.SliderFill:Lerp(Theme.Highlight, self.HoverAmount * 0.25), z + 1)
+    end
+
     self.ValA = approach(self.ValA or 0, (hov or dragging) and 1 or 0, 16)
     if self.ValA > 0.01 then
         local s = self:Format()
@@ -978,21 +1064,26 @@ function Dropdown:Draw(x, y, w, z)
     local bw, bh = x + w - bx, 24
     local by = cy - 12
     self.BX, self.BY, self.BW, self.BH = bx, by, bw, bh
-    text(self.Label, fit(self.Name, bx - x - 8), x, tY(cy), Theme.Text, z + 1)
-
     local open = Library.Popup == self
     local hov = inside(bx, by, bw, bh)
-    self.HovA = approach(self.HovA or 0, (hov or open) and 1 or 0, 18)
+    self.HoverAmount = approach(self.HoverAmount or 0, (hov or open) and 1 or 0, 18)
+    self.OpenAmount = approach(self.OpenAmount or (open and 1 or 0), open and 1 or 0, 18)
+    text(self.Label, fit(self.Name, bx - x - 8), x, tY(cy), Theme.Text:Lerp(Theme.TextBright, self.HoverAmount), z + 1)
     drawField(self.Box, bx, by, bw, bh,
-        Theme.Field:Lerp(Theme.FieldHover, self.HovA * 0.5),
-        Theme.FieldBorder:Lerp(Theme.FieldBorderHover, self.HovA), z)
+        Theme.Field:Lerp(Theme.FieldHover, self.HoverAmount * 0.5),
+        Theme.FieldBorder:Lerp(Theme.FieldBorderHover, self.HoverAmount), z)
     text(self.ValueText, self:Display(bw - 32), bx + 9, tY(cy), Theme.TextBright, z + 3)
 
     local ax, ay = bx + bw - 17, cy - 2
+    local openProgress = self.OpenAmount
     for i = 1, 5 do
-        local wdt = open and (i * 2 - 1) or (11 - i * 2)
-        local off = open and (5 - i) or (i - 1)
-        rect(self.ArrowRows[i], ax + off, ay + i - 1, wdt, 1, Theme.TextBright, z + 3)
+        local closedWidth = 11 - i * 2
+        local openedWidth = i * 2 - 1
+        local closedOffset = i - 1
+        local openedOffset = 5 - i
+        local rowWidth = floor(closedWidth + (openedWidth - closedWidth) * openProgress + 0.5)
+        local rowOffset = floor(closedOffset + (openedOffset - closedOffset) * openProgress + 0.5)
+        rect(self.ArrowRows[i], ax + rowOffset, ay + i - 1, max(rowWidth, 1), 1, Theme.TextBright, z + 3)
     end
     if not self.HeaderHandler then
         local dropdown = self
@@ -1022,6 +1113,7 @@ function Dropdown:DrawPopup(z)
     if not self.ListBox then
         self.ListBox, self.RowHl, self.STrack, self.SThumb = Field(), Sq(), Sq(), Sq()
     end
+    drawShadow(self.PopShadow, x, y, w, h, z, 0.95)
     drawField(self.ListBox, x, y, w, h, Theme.Popup, Theme.FieldBorder, z)
     hit(x, y, w, h, 2)
     if inside(x, y, w, h) then Library.ScrollHover = pop end
@@ -1117,7 +1209,7 @@ function Section:Dropdown(o)
         Multi = o.Multi or false, Flag = flagFor(o, "dropdown"), Callback = o.Callback,
         Label = Tx(), ValueText = Tx(), Box = Field(),
         ArrowRows = { Sq(), Sq(), Sq(), Sq(), Sq() },
-        OptTexts = {}, Marks = {},
+        OptTexts = {}, Marks = {}, PopShadow = Shadow(3, 0.55),
         Pop = { Scroll = 0, MaxScroll = 0, ScrollStep = 1 },
     }, Dropdown)
     if d.Multi then
@@ -1235,8 +1327,11 @@ function PlayerList:Draw(x, y, w, z)
     local sy = y + 4
     local focused = Library.Typing == self
     local sHov = inside(lx, sy, lw, PL_SEARCH_H)
-    drawField(self.Search, lx, sy, lw, PL_SEARCH_H, Theme.Field,
-        focused and Theme.Accent or (sHov and Theme.FieldBorderHover or Theme.FieldBorder), z)
+    self.SearchHoverAmount = approach(self.SearchHoverAmount or 0, sHov and 1 or 0, 16)
+    self.SearchFocusAmount = approach(self.SearchFocusAmount or (focused and 1 or 0), focused and 1 or 0, 16)
+    drawField(self.Search, lx, sy, lw, PL_SEARCH_H,
+        Theme.Field:Lerp(Theme.FieldHover, self.SearchHoverAmount * 0.35),
+        Theme.FieldBorder:Lerp(Theme.FieldBorderHover, self.SearchHoverAmount):Lerp(Theme.Accent, self.SearchFocusAmount), z)
     local q = self.Query
     if q == "" and not focused then
         text(self.SText, "search players...", lx + 9, tY(sy + 11), Theme.TextDim, z + 4)
@@ -1283,8 +1378,19 @@ function PlayerList:Draw(x, y, w, z)
             local ry = by + 3 + (i - 1) * PL_ROW
             local hov = inside(lx + 2, ry, lw - 4, PL_ROW)
             local sel = self.Selected == plr
-            if sel or hov then rect(sl.Hl, lx + 3, ry, lw - 6, PL_ROW, sel and Theme.TabActive or Theme.RowHover, z + 3) end
-            if sel then rect(sl.Bar, lx + 3, ry, 2, PL_ROW, Theme.Accent, z + 4) end
+            if sl.Player ~= plr then
+                sl.Player = plr
+                sl.HoverAmount = 0
+                sl.SelectedAmount = 0
+                sl.StatusHoverAmount = 0
+            end
+            sl.HoverAmount = approach(sl.HoverAmount or 0, hov and 1 or 0, 18)
+            sl.SelectedAmount = approach(sl.SelectedAmount or 0, sel and 1 or 0, 16)
+            local highlightAmount = max(sl.SelectedAmount, sl.HoverAmount * 0.65)
+            if highlightAmount > 0.01 then
+                rect(sl.Hl, lx + 3, ry, lw - 6, PL_ROW, Theme.RowHover:Lerp(Theme.TabActive, sl.SelectedAmount), z + 3, highlightAmount)
+            end
+            if sl.SelectedAmount > 0.01 then rect(sl.Bar, lx + 3, ry, 2, PL_ROW, Theme.Accent, z + 4, sl.SelectedAmount) end
             local clickState = sl.ClickState
             clickState.Player = plr
             clickState.MenuX, clickState.MenuY = lx + lw - 6, ry + PL_ROW - 1
@@ -1318,7 +1424,8 @@ function PlayerList:Draw(x, y, w, z)
             local statusWidth = tw(status)
             local sx = lx + lw - 12 - statusWidth
             local stHov = not isMe and inside(sx - 4, ry, statusWidth + 8, PL_ROW)
-            text(sl.Status, status, sx, tY(ry + 12), stHov and sCol:Lerp(Theme.White, 0.35) or sCol, z + 6)
+            sl.StatusHoverAmount = approach(sl.StatusHoverAmount or 0, stHov and 1 or 0, 16)
+            text(sl.Status, status, sx, tY(ry + 12), sCol:Lerp(Theme.White, sl.StatusHoverAmount * 0.35), z + 6)
             if not isMe then
                 hit(sx - 4, ry, lw - (sx - lx) + 4, PL_ROW, 1, openPlayerStatusMenu, cyclePlayerStatus, clickState, clickState)
             end
@@ -1415,16 +1522,18 @@ Textbox.__index = Textbox
 function Textbox:Height() return 30 end
 function Textbox:Draw(x, y, w, z)
     local bx, by, bh = x, y + 3, 24
-    if self.Name then
-        bx = ctrlX(x, w)
-        text(self.Label, fit(self.Name, bx - x - 8), x, tY(y + 15), Theme.Text, z + 1)
-    end
+    if self.Name then bx = ctrlX(x, w) end
     local bw = x + w - bx
     local focused = Library.Typing == self
     local hov = inside(bx, by, bw, bh)
-    self.HovA = approach(self.HovA or 0, (hov or focused) and 1 or 0, 18)
-    drawField(self.Box, bx, by, bw, bh, CurBg:Lerp(Theme.Field, 0.25 + self.HovA * 0.25),
-        focused and Theme.AccentText or Theme.FieldBorder:Lerp(Theme.FieldBorderHover, self.HovA), z)
+    self.HoverAmount = approach(self.HoverAmount or 0, (hov or focused) and 1 or 0, 18)
+    self.FocusAmount = approach(self.FocusAmount or (focused and 1 or 0), focused and 1 or 0, 16)
+    if self.Name then
+        text(self.Label, fit(self.Name, bx - x - 8), x, tY(y + 15),
+            Theme.Text:Lerp(Theme.TextBright, max(self.HoverAmount, self.FocusAmount * 0.6)), z + 1)
+    end
+    drawField(self.Box, bx, by, bw, bh, CurBg:Lerp(Theme.Field, 0.25 + self.HoverAmount * 0.25 + self.FocusAmount * 0.15),
+        Theme.FieldBorder:Lerp(Theme.FieldBorderHover, self.HoverAmount):Lerp(Theme.AccentText, self.FocusAmount), z)
     local q = self.Query
     if q == "" and not focused then
         text(self.Text, fit(self.Placeholder, bw - 18), bx + 9, tY(by + 12), Theme.TextDim, z + 4)
@@ -1468,17 +1577,20 @@ function Buttons:Draw(x, y, w, z)
         local width = (i == n) and (x + w - bx) or bw
         local by, bh = y + 3, 24
         local hov = inside(bx, by, width, bh)
-        b.HovA = approach(b.HovA or 0, hov and 1 or 0, 18)
+        b.HoverAmount = approach(b.HoverAmount or 0, hov and 1 or 0, 18)
+        b.PressAmount = approach(b.PressAmount or 0, 0, 14)
+        local pressOffset = floor(b.PressAmount + 0.5)
         local flash = clamp(1 - (frameClock - (b.Clicked or -10)) / 0.35, 0, 1)
-        drawField(b.Box, bx, by, width, bh,
-            Theme.Field:Lerp(Theme.FieldHover, b.HovA),
-            Theme.FieldBorder:Lerp(Theme.FieldBorderHover, b.HovA):Lerp(Theme.AccentText, flash), z)
+        drawField(b.Box, bx, by + pressOffset, width, bh - pressOffset,
+            Theme.Field:Lerp(Theme.FieldHover, b.HoverAmount),
+            Theme.FieldBorder:Lerp(Theme.FieldBorderHover, b.HoverAmount):Lerp(Theme.AccentText, flash), z)
         local label = fit(b.Name, width - 12)
-        text(b.Label, label, bx + floor(width / 2 - tw(label) / 2), tY(by + 12),
-            Theme.Text:Lerp(Theme.TextBright, b.HovA):Lerp(Theme.AccentText, flash), z + 3)
+        text(b.Label, label, bx + floor(width / 2 - tw(label) / 2), tY(by + 12 + pressOffset),
+            Theme.Text:Lerp(Theme.TextBright, b.HoverAmount):Lerp(Theme.AccentText, flash), z + 3)
         if not b.ClickHandler then
             b.ClickHandler = function()
                 b.Clicked = os.clock()
+                b.PressAmount = 1
                 safe(b.Callback)
             end
         end
@@ -1538,8 +1650,19 @@ function ListBox:Draw(x, y, w, z)
             local ry = ly + 3 + (i - 1) * LB_ROW
             local sel = self.Selected == item
             local hov = inside(lx + 2, ry, lw - 4, LB_ROW)
-            if sel or hov then rect(r.Hl, lx + 3, ry, lw - 6, LB_ROW, sel and Theme.TabActive or Theme.RowHover, z + 3) end
-            text(r.Text, fit(item, lw - 18), lx + 9, tY(ry + 9), sel and Theme.AccentText or (hov and Theme.TextBright or Theme.Text), z + 4)
+            if r.Item ~= item then
+                r.Item = item
+                r.HoverAmount = 0
+                r.SelectedAmount = 0
+            end
+            r.HoverAmount = approach(r.HoverAmount or 0, hov and 1 or 0, 18)
+            r.SelectedAmount = approach(r.SelectedAmount or 0, sel and 1 or 0, 16)
+            local highlightAmount = max(r.SelectedAmount, r.HoverAmount * 0.65)
+            if highlightAmount > 0.01 then
+                rect(r.Hl, lx + 3, ry, lw - 6, LB_ROW, Theme.RowHover:Lerp(Theme.TabActive, r.SelectedAmount), z + 3, highlightAmount)
+            end
+            local labelColor = Theme.Text:Lerp(Theme.TextBright, r.HoverAmount):Lerp(Theme.AccentText, r.SelectedAmount)
+            text(r.Text, fit(item, lw - 18), lx + 9, tY(ry + 9), labelColor, z + 4)
             hit(lx + 2, ry, lw - 4, LB_ROW, 1, chooseListBoxRow, nil, r.State)
         end
     end
@@ -1676,8 +1799,12 @@ function Section:Draw(x, y, w, z)
     local by = y + TITLE_H
     if scrollable and inside(x, by, w, bodyH) then Library.ScrollHover = self end
 
-    text(self.Title, self.Name, x + 3, tY(y + 11), Theme.AccentText, z + 2)
+    local titleHovered = inside(x, y - 2, w, TITLE_H + 2) and not NoHits
+    local draggingSection = Library.SectionDrag and Library.SectionDrag.Sec == self
+    self.TitleHoverAmount = approach(self.TitleHoverAmount or 0, (titleHovered or draggingSection) and 1 or 0, 16)
+    text(self.Title, self.Name, x + 3, tY(y + 11), Theme.AccentText:Lerp(Theme.TextBright, self.TitleHoverAmount * 0.7), z + 2)
     drawGlow(self.Glow, x, by - BAR_H, w, BAR_H, z + 2)
+    drawShadow(self.Shadow, x, by, w, bodyH, z, 0.72)
     rect(self.Bg, x, by, w, bodyH, Theme.Group, z)
 
     local ix, iw = x + GROUP_PAD_X, w - GROUP_PAD_X * 2 - (scrollable and 4 or 0)
@@ -1765,7 +1892,7 @@ function Page:Section(name, side)
     sectionIds = sectionIds + 1
     local s = setmetatable({
         Id = sectionIds, IdText = tostring(sectionIds), Name = name or "section", Side = side or 1, Elements = {}, Page = self,
-        Bg = Sq(), Glow = Glow(), Title = Tx(), Grip = {}, Track = Sq(), Thumb = Sq(),
+        Bg = Sq(), Glow = Glow(), Title = Tx(), Grip = {}, Track = Sq(), Thumb = Sq(), Shadow = Shadow(0, 0.72),
     }, Section)
     for i = 1, 7 do s.Grip[i] = Sq() end
     table.insert(self.Sections, s)
@@ -2008,7 +2135,7 @@ function Library:Window(o)
         X = o.Position and o.Position.X or floor(vp.X / 2 - W / 2),
         Y = o.Position and o.Position.Y or floor(vp.Y / 2 - H / 2),
         W = W, H = H, Tabs = {}, Columns = o.Columns or 2,
-        HeadBox = PanelBox(), BodyBox = PanelBox(), Glow = Glow(),
+        HeadBox = PanelBox(), BodyBox = PanelBox(), Glow = Glow(), Shadow = Shadow(0, 1),
         TitleA = Tx(), TitleB = Tx(), TitleChars = {},
         Sep = Sq(), Pill = RRect(3), SubPill = RRect(3), SubSep = Sq(), Grip = { Sq(), Sq(), Sq() },
         MinW = (o.MinSize and o.MinSize.X) or 460, MinH = (o.MinSize and o.MinSize.Y) or 360,
@@ -2039,6 +2166,7 @@ function Window:Draw()
     end
     local startDrag = self.StartDragHandler
 
+    drawShadow(self.Shadow, x, y, W, H, z + 1, 1)
     drawPanelBox(self.HeadBox, x, y, W, HEADER_H, Theme.Header, z)
     drawGlow(self.Glow, x, y, W, ACCENT_H, z + 3)
     hit(x, y, W, HEADER_H, 1, startDrag)
@@ -2280,7 +2408,7 @@ local function drawNotifications()
     end
 end
 
-local TT = { Box = Field(), Text = Tx() }
+local TT = { Box = Field(), Text = Tx(), Shadow = Shadow(3, 0.5) }
 local TOOLTIP_DELAY, TOOLTIP_FADE = 0.35, 0.15
 
 local function drawTooltip()
@@ -2302,7 +2430,8 @@ local function drawTooltip()
     local x = clamp(Library.MX + 14, 0, max(vp.X - w, 0))
     local y = clamp(Library.MY + 18, 0, max(vp.Y - h, 0))
     local sF = FadeMul
-    FadeMul = a
+    FadeMul = a * a * (3 - 2 * a)
+    drawShadow(TT.Shadow, x, y, w, h, 70, 0.95)
     drawField(TT.Box, x, y, w, h, Theme.Popup, Theme.FieldBorder, 70)
     text(TT.Text, str, x + 8, tY(y + 11), Theme.TextBright, 73)
     FadeMul = sF
@@ -2351,14 +2480,33 @@ local function drawKeybindList(kl)
         drawPanelBox(kl.ListBox, kl.X, ly, w, listH, Theme.Body, 1)
         for i, kb in ipairs(list) do
             local r = kl.Rows[i]
-            if not r then r = { Tx(), Tx(), Tx() }; kl.Rows[i] = r end
-            local ry = tY(ly + 4 + (i - 1) * ROW + floor(ROW / 2))
-            local on = kb:IsActive()
+            if not r then r = { Tx(), Tx(), Tx(), Bar = RRect(1) }; kl.Rows[i] = r end
+            local rowTop = ly + 4 + (i - 1) * ROW
+            local ry = tY(rowTop + floor(ROW / 2))
+            local active = kb:IsActive()
+            local on = active and 1 or 0
+            if r.Bind ~= kb then
+                r.Bind = kb
+                r.LastActiveState = nil
+                r.ActiveAmount = on
+                r.Pulse = 0
+            end
+            if r.LastActiveState ~= on then
+                if r.LastActiveState ~= nil and on == 1 then r.Pulse = 1 end
+                r.LastActiveState = on
+            end
+            r.ActiveAmount = approach(r.ActiveAmount or on, on, 12)
+            r.Pulse = approach(r.Pulse or 0, 0, 6)
+            local activeAmount, pulseAmount = r.ActiveAmount, r.Pulse
+            local glow = max(activeAmount, pulseAmount)
+            if glow > 0.01 then
+                rect(r.Bar, kl.X + 3, rowTop + 2, 2, ROW - 4, Theme.Accent, 7, glow)
+            end
             local modeW = tw(kb.Mode)
             local key = displayKeyText(kb)
-            text(r[1], kb.Name, kl.X + PADX, ry, on and Theme.TextBright or Theme.Text, 6)
-            text(r[3], kb.Mode, kl.X + w - PADX - modeW, ry, on and Theme.AccentText or Theme.TextDim, 6)
-            text(r[2], key, kl.X + w - PADX - modeW - 6 - tw(key), ry, Theme.TextDim, 6)
+            text(r[1], kb.Name, kl.X + PADX, ry, Theme.Text:Lerp(Theme.TextBright, activeAmount):Lerp(Theme.White, pulseAmount * 0.35), 6)
+            text(r[3], kb.Mode, kl.X + w - PADX - modeW, ry, Theme.TextDim:Lerp(Theme.AccentText, activeAmount), 6)
+            text(r[2], key, kl.X + w - PADX - modeW - 6 - tw(key), ry, Theme.TextDim:Lerp(Theme.Text, activeAmount), 6)
         end
     end
 
